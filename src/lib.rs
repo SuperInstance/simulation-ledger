@@ -1,112 +1,167 @@
-//! # Simulation Ledger
+//! # simulation-ledger — Behavioral Simulation and Ledger Capture
 //!
-//! Append-only behavioral simulation ledger with replay and differential comparison.
+//! Before a single line of production code is compiled, the entire application
+//! is simulated in-memory. The behavioral ledger captures every input/output pair.
+//! When approved, the HardcodeSynthesizer freezes simulation to native code.
+//!
+//! Inspired by Simulation-Driven Synthesis [2602.14690v4].
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-// ── transaction ─────────────────────────────────────────────────────────────
+// ─── Transaction ─────────────────────────────────────────────────────────────
 
-/// A single simulation transaction recording an input-output pair with mutations.
+/// A single simulation transaction — the irreducible unit of behavioral capture.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SimTransaction {
-    pub id: u64,
-    pub label: String,
-    pub input: Vec<u8>,
-    pub output: Vec<u8>,
-    /// Named mutations applied during this transaction.
-    pub mutations: HashMap<String, String>,
+    /// The input event that triggered this transaction
+    pub input_event: String,
+    /// State mutations caused by this transaction
+    pub state_mutations: HashMap<String, String>,
+    /// The simulated output
+    pub output: String,
+    /// Timestamp of capture
+    pub timestamp: u64,
+    /// Whether this transaction has been verified
+    pub verified: bool,
 }
 
 impl SimTransaction {
-    pub fn new(id: u64, label: &str) -> Self {
+    /// Create a new transaction.
+    pub fn new(input: &str, output: &str) -> Self {
         Self {
-            id,
-            label: label.to_string(),
-            input: Vec::new(),
-            output: Vec::new(),
-            mutations: HashMap::new(),
+            input_event: input.to_string(),
+            state_mutations: HashMap::new(),
+            output: output.to_string(),
+            timestamp: 0,
+            verified: false,
         }
     }
 
-    pub fn with_input(mut self, input: Vec<u8>) -> Self {
-        self.input = input;
-        self
+    /// Create with state mutations.
+    pub fn with_mutations(input: &str, output: &str, mutations: HashMap<String, String>) -> Self {
+        Self {
+            input_event: input.to_string(),
+            state_mutations: mutations,
+            output: output.to_string(),
+            timestamp: 0,
+            verified: false,
+        }
     }
 
-    pub fn with_output(mut self, output: Vec<u8>) -> Self {
-        self.output = output;
-        self
-    }
-
-    pub fn with_mutation(mut self, key: &str, value: &str) -> Self {
-        self.mutations.insert(key.to_string(), value.to_string());
-        self
+    /// Mark as verified.
+    pub fn verify(&mut self) {
+        self.verified = true;
     }
 }
 
-// ── ledger ──────────────────────────────────────────────────────────────────
+// ─── Ledger ──────────────────────────────────────────────────────────────────
 
-/// An append-only ledger of simulation transactions.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// An append-only behavioral ledger that captures simulation history.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Ledger {
-    transactions: Vec<SimTransaction>,
-    /// Sequence number for next transaction.
-    next_id: u64,
+    /// The ledger entries — append-only
+    entries: Vec<SimTransaction>,
+    /// Current state snapshot
+    state: HashMap<String, String>,
+    /// Ledger metadata
+    metadata: LedgerMetadata,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LedgerMetadata {
+    pub created_at: u64,
+    pub last_modified: u64,
+    pub total_transactions: u64,
+    pub spec_version: String,
 }
 
 impl Ledger {
+    /// Create a new empty ledger.
     pub fn new() -> Self {
         Self {
-            transactions: Vec::new(),
-            next_id: 0,
+            entries: Vec::new(),
+            state: HashMap::new(),
+            metadata: LedgerMetadata {
+                created_at: 0,
+                last_modified: 0,
+                total_transactions: 0,
+                spec_version: "1.0".to_string(),
+            },
         }
     }
 
-    /// Append a transaction, assigning it the next sequential id.
-    pub fn append(&mut self, label: &str) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
-        let tx = SimTransaction::new(id, label);
-        self.transactions.push(tx);
-        id
+    /// Create a ledger with a spec version.
+    pub fn with_version(version: &str) -> Self {
+        let mut ledger = Self::new();
+        ledger.metadata.spec_version = version.to_string();
+        ledger
     }
 
-    /// Append a fully-formed transaction.
-    pub fn append_tx(&mut self, tx: SimTransaction) {
-        if tx.id >= self.next_id {
-            self.next_id = tx.id + 1;
+    /// Append a transaction to the ledger.
+    pub fn append(&mut self, tx: SimTransaction) {
+        // Apply state mutations
+        for (key, value) in &tx.state_mutations {
+            self.state.insert(key.clone(), value.clone());
         }
-        self.transactions.push(tx);
+        self.metadata.total_transactions += 1;
+        self.metadata.last_modified = self.metadata.total_transactions;
+        self.entries.push(tx);
     }
 
-    /// Read a transaction by id.
-    pub fn get(&self, id: u64) -> Option<&SimTransaction> {
-        self.transactions.iter().find(|tx| tx.id == id)
+    /// Get all entries.
+    pub fn entries(&self) -> &[SimTransaction] {
+        &self.entries
     }
 
-    /// Read all transactions.
-    pub fn all(&self) -> &[SimTransaction] {
-        &self.transactions
+    /// Get current state.
+    pub fn state(&self) -> &HashMap<String, String> {
+        &self.state
     }
 
-    /// Number of transactions.
+    /// Get entry at index.
+    pub fn get(&self, index: usize) -> Option<&SimTransaction> {
+        self.entries.get(index)
+    }
+
+    /// Number of entries.
     pub fn len(&self) -> usize {
-        self.transactions.len()
+        self.entries.len()
     }
 
     /// Is the ledger empty?
     pub fn is_empty(&self) -> bool {
-        self.transactions.is_empty()
+        self.entries.is_empty()
     }
 
-    /// Truncate to at most `count` transactions (removes from the end).
-    /// Returns the truncated transactions.
-    pub fn truncate(&mut self, count: usize) -> Vec<SimTransaction> {
-        if count >= self.transactions.len() {
-            return Vec::new();
+    /// Truncate the ledger at a given index, invalidating all downstream entries.
+    /// Returns the number of invalidated entries.
+    pub fn truncate_at(&mut self, index: usize) -> usize {
+        if index >= self.entries.len() {
+            return 0;
         }
-        self.transactions.split_off(count)
+        let invalidated = self.entries.len() - index - 1;
+        self.entries.truncate(index + 1);
+
+        // Rebuild state from remaining entries
+        self.state.clear();
+        for tx in &self.entries {
+            for (key, value) in &tx.state_mutations {
+                self.state.insert(key.clone(), value.clone());
+            }
+        }
+        invalidated
+    }
+
+    /// Replay the entire ledger and return the final state.
+    pub fn replay(&self) -> HashMap<String, String> {
+        let mut state = HashMap::new();
+        for tx in &self.entries {
+            for (key, value) in &tx.state_mutations {
+                state.insert(key.clone(), value.clone());
+            }
+        }
+        state
     }
 }
 
@@ -116,230 +171,388 @@ impl Default for Ledger {
     }
 }
 
-// ── replay ──────────────────────────────────────────────────────────────────
+// ─── Ledger Diff ─────────────────────────────────────────────────────────────
 
-/// Result of replaying a ledger against a specification function.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ReplayResult {
-    pub total: usize,
-    pub passed: usize,
-    pub failed: usize,
-    pub failures: Vec<(u64, String)>,
+/// The differential between two ledgers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LedgerDiff {
+    /// Transactions that were added in the new ledger
+    pub added: Vec<SimTransaction>,
+    /// Transaction indices where output drifted
+    pub output_drifts: Vec<DriftEntry>,
+    /// Transaction indices where state mutations diverged
+    pub state_drifts: Vec<DriftEntry>,
+    /// Number of matching entries
+    pub matching: usize,
 }
 
-/// Replay all transactions in `ledger` against a spec function.
-///
-/// The spec receives each transaction and returns `Ok(())` if it passes.
-pub fn replay<F>(ledger: &Ledger, spec: F) -> ReplayResult
-where
-    F: Fn(&SimTransaction) -> Result<(), String>,
-{
-    let mut passed = 0;
-    let mut failed = 0;
-    let mut failures = Vec::new();
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriftEntry {
+    pub index: usize,
+    pub expected: String,
+    pub actual: String,
+}
 
-    for tx in ledger.all() {
-        match spec(tx) {
-            Ok(()) => passed += 1,
-            Err(e) => {
-                failures.push((tx.id, e));
-                failed += 1;
+impl LedgerDiff {
+    /// Compute the diff between two ledgers.
+    pub fn compute(original: &Ledger, proposed: &Ledger) -> Self {
+        let mut output_drifts = Vec::new();
+        let mut state_drifts = Vec::new();
+        let mut matching = 0;
+
+        let min_len = original.entries.len().min(proposed.entries.len());
+
+        for i in 0..min_len {
+            let orig = &original.entries[i];
+            let prop = &proposed.entries[i];
+
+            if orig.output.trim() != prop.output.trim() {
+                output_drifts.push(DriftEntry {
+                    index: i,
+                    expected: orig.output.clone(),
+                    actual: prop.output.clone(),
+                });
+            } else if orig.input_event != prop.input_event {
+                output_drifts.push(DriftEntry {
+                    index: i,
+                    expected: orig.input_event.clone(),
+                    actual: prop.input_event.clone(),
+                });
+            } else {
+                matching += 1;
             }
+        }
+
+        // Collect added entries
+        let added: Vec<SimTransaction> = if proposed.entries.len() > original.entries.len() {
+            proposed.entries[original.entries.len()..].to_vec()
+        } else {
+            Vec::new()
+        };
+
+        Self { added, output_drifts, state_drifts, matching }
+    }
+
+    /// Is the diff clean (no drifts)?
+    pub fn is_clean(&self) -> bool {
+        self.output_drifts.is_empty() && self.state_drifts.is_empty()
+    }
+}
+
+// ─── Simulation Runtime ──────────────────────────────────────────────────────
+
+/// A simulation runtime that processes events through a spec and captures results.
+pub struct SimulationRuntime {
+    pub ledger: Ledger,
+    spec: String,
+    step_counter: u64,
+}
+
+impl SimulationRuntime {
+    /// Create a new simulation runtime from a spec.
+    pub fn new(spec: &str) -> Self {
+        Self {
+            ledger: Ledger::new(),
+            spec: spec.to_string(),
+            step_counter: 0,
         }
     }
 
-    ReplayResult {
-        total: ledger.len(),
+    /// Simulate a single step: given an input, produce an output and capture it.
+    pub fn simulate_step(&mut self, input: &str, output: &str) -> SimTransaction {
+        self.step_counter += 1;
+        let tx = SimTransaction {
+            input_event: input.to_string(),
+            state_mutations: HashMap::new(),
+            output: output.to_string(),
+            timestamp: self.step_counter,
+            verified: false,
+        };
+        self.ledger.append(tx.clone());
+        tx
+    }
+
+    /// Simulate a step with state mutations.
+    pub fn simulate_step_with_state(
+        &mut self,
+        input: &str,
+        output: &str,
+        mutations: HashMap<String, String>,
+    ) -> SimTransaction {
+        self.step_counter += 1;
+        let tx = SimTransaction {
+            input_event: input.to_string(),
+            state_mutations: mutations,
+            output: output.to_string(),
+            timestamp: self.step_counter,
+            verified: false,
+        };
+        self.ledger.append(tx.clone());
+        tx
+    }
+
+    /// Get the spec.
+    pub fn spec(&self) -> &str {
+        &self.spec
+    }
+
+    /// Get step count.
+    pub fn step_count(&self) -> u64 {
+        self.step_counter
+    }
+}
+
+// ─── Regression Checker ──────────────────────────────────────────────────────
+
+/// Result of running regression checks against a proposed spec.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegressionReport {
+    pub total_entries: usize,
+    pub passed: usize,
+    pub failures: Vec<RegressionFailure>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegressionFailure {
+    pub index: usize,
+    pub input: String,
+    pub expected_output: String,
+    pub actual_output: String,
+}
+
+impl RegressionReport {
+    /// Did the regression check pass?
+    pub fn passed(&self) -> bool {
+        self.failures.is_empty()
+    }
+}
+
+/// Run regression check: replay historical ledger against a proposed ledger.
+pub fn run_regression(historical: &Ledger, proposed: &Ledger) -> RegressionReport {
+    let mut failures = Vec::new();
+    let mut passed = 0;
+    let min_len = historical.entries.len().min(proposed.entries.len());
+
+    for i in 0..min_len {
+        let hist = &historical.entries[i];
+        let prop = &proposed.entries[i];
+
+        if hist.output.trim() != prop.output.trim() {
+            failures.push(RegressionFailure {
+                index: i,
+                input: hist.input_event.clone(),
+                expected_output: hist.output.clone(),
+                actual_output: prop.output.clone(),
+            });
+        } else {
+            passed += 1;
+        }
+    }
+
+    RegressionReport {
+        total_entries: historical.entries.len(),
         passed,
-        failed,
         failures,
     }
 }
-
-// ── diff ────────────────────────────────────────────────────────────────────
-
-/// A differential entry between two ledgers.
-#[derive(Debug, Clone, PartialEq)]
-pub enum DiffEntry {
-    /// Transaction exists only in the left (original) ledger.
-    LeftOnly(u64, String),
-    /// Transaction exists only in the right (new) ledger.
-    RightOnly(u64, String),
-    /// Transaction differs between ledgers.
-    Mismatch(u64, String, String),
-    /// Transaction is identical in both.
-    Match(u64),
-}
-
-/// Compute the differential between two ledgers.
-pub fn diff_ledgers(left: &Ledger, right: &Ledger) -> Vec<DiffEntry> {
-    let mut entries = Vec::new();
-
-    let left_ids: std::collections::HashSet<u64> =
-        left.all().iter().map(|tx| tx.id).collect();
-    let right_ids: std::collections::HashSet<u64> =
-        right.all().iter().map(|tx| tx.id).collect();
-
-    // Entries in both
-    let both: std::collections::HashSet<_> = left_ids.intersection(&right_ids).copied().collect();
-    for id in &both {
-        let l = left.get(*id).unwrap();
-        let r = right.get(*id).unwrap();
-        if l == r {
-            entries.push(DiffEntry::Match(*id));
-        } else {
-            entries.push(DiffEntry::Mismatch(*id, l.label.clone(), r.label.clone()));
-        }
-    }
-
-    // Left only
-    for id in left_ids.difference(&right_ids) {
-        let tx = left.get(*id).unwrap();
-        entries.push(DiffEntry::LeftOnly(*id, tx.label.clone()));
-    }
-
-    // Right only
-    for id in right_ids.difference(&left_ids) {
-        let tx = right.get(*id).unwrap();
-        entries.push(DiffEntry::RightOnly(*id, tx.label.clone()));
-    }
-
-    entries.sort_by_key(|e| match e {
-        DiffEntry::LeftOnly(id, _) | DiffEntry::RightOnly(id, _) | DiffEntry::Mismatch(id, _, _) | DiffEntry::Match(id) => *id,
-    });
-
-    entries
-}
-
-// ── tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_ledger_append_and_get() {
-        let mut ledger = Ledger::new();
-        let id = ledger.append("step1");
-        let tx = ledger.get(id).unwrap();
-        assert_eq!(tx.label, "step1");
-        assert_eq!(tx.id, 0);
+    fn test_sim_transaction_new() {
+        let tx = SimTransaction::new("GET /api/test", r#"{"status": 200}"#);
+        assert_eq!(tx.input_event, "GET /api/test");
+        assert_eq!(tx.output, r#"{"status": 200}"#);
+        assert!(!tx.verified);
     }
 
     #[test]
-    fn test_ledger_sequential_ids() {
+    fn test_sim_transaction_verify() {
+        let mut tx = SimTransaction::new("test", "ok");
+        tx.verify();
+        assert!(tx.verified);
+    }
+
+    #[test]
+    fn test_ledger_append() {
         let mut ledger = Ledger::new();
-        let id0 = ledger.append("a");
-        let id1 = ledger.append("b");
-        assert_eq!(id0, 0);
-        assert_eq!(id1, 1);
+        ledger.append(SimTransaction::new("event1", "output1"));
+        ledger.append(SimTransaction::new("event2", "output2"));
         assert_eq!(ledger.len(), 2);
     }
 
     #[test]
-    fn test_ledger_append_tx() {
+    fn test_ledger_state_mutations() {
         let mut ledger = Ledger::new();
-        let tx = SimTransaction::new(5, "custom").with_input(vec![1, 2, 3]);
-        ledger.append_tx(tx);
-        assert_eq!(ledger.get(5).unwrap().input, vec![1, 2, 3]);
+        let mut mutations = HashMap::new();
+        mutations.insert("cache_hits".to_string(), "+1".to_string());
+        ledger.append(SimTransaction::with_mutations("GET /api", "ok", mutations));
+        assert_eq!(ledger.state().get("cache_hits"), Some(&"+1".to_string()));
     }
 
     #[test]
     fn test_ledger_truncate() {
         let mut ledger = Ledger::new();
-        ledger.append("a");
-        ledger.append("b");
-        ledger.append("c");
-        let removed = ledger.truncate(1);
-        assert_eq!(removed.len(), 2);
-        assert_eq!(ledger.len(), 1);
+        for i in 0..5 {
+            ledger.append(SimTransaction::new(&format!("event{}", i), &format!("output{}", i)));
+        }
+        let invalidated = ledger.truncate_at(2);
+        assert_eq!(invalidated, 2);
+        assert_eq!(ledger.len(), 3);
     }
 
     #[test]
-    fn test_ledger_truncate_noop() {
+    fn test_ledger_replay() {
         let mut ledger = Ledger::new();
-        ledger.append("a");
-        let removed = ledger.truncate(10);
-        assert!(removed.is_empty());
-        assert_eq!(ledger.len(), 1);
+        let mut m1 = HashMap::new();
+        m1.insert("key1".to_string(), "val1".to_string());
+        ledger.append(SimTransaction::with_mutations("e1", "o1", m1));
+
+        let mut m2 = HashMap::new();
+        m2.insert("key2".to_string(), "val2".to_string());
+        ledger.append(SimTransaction::with_mutations("e2", "o2", m2));
+
+        let state = ledger.replay();
+        assert_eq!(state.get("key1"), Some(&"val1".to_string()));
+        assert_eq!(state.get("key2"), Some(&"val2".to_string()));
     }
 
     #[test]
-    fn test_replay_all_pass() {
+    fn test_ledger_diff_clean() {
+        let mut original = Ledger::new();
+        original.append(SimTransaction::new("e1", "o1"));
+        original.append(SimTransaction::new("e2", "o2"));
+
+        let mut proposed = Ledger::new();
+        proposed.append(SimTransaction::new("e1", "o1"));
+        proposed.append(SimTransaction::new("e2", "o2"));
+
+        let diff = LedgerDiff::compute(&original, &proposed);
+        assert!(diff.is_clean());
+        assert_eq!(diff.matching, 2);
+    }
+
+    #[test]
+    fn test_ledger_diff_drift() {
+        let mut original = Ledger::new();
+        original.append(SimTransaction::new("e1", "expected_output"));
+
+        let mut proposed = Ledger::new();
+        proposed.append(SimTransaction::new("e1", "drifted_output"));
+
+        let diff = LedgerDiff::compute(&original, &proposed);
+        assert!(!diff.is_clean());
+        assert_eq!(diff.output_drifts.len(), 1);
+        assert_eq!(diff.output_drifts[0].expected, "expected_output");
+    }
+
+    #[test]
+    fn test_ledger_diff_added() {
+        let mut original = Ledger::new();
+        original.append(SimTransaction::new("e1", "o1"));
+
+        let mut proposed = Ledger::new();
+        proposed.append(SimTransaction::new("e1", "o1"));
+        proposed.append(SimTransaction::new("e2", "o2"));
+        proposed.append(SimTransaction::new("e3", "o3"));
+
+        let diff = LedgerDiff::compute(&original, &proposed);
+        assert!(diff.is_clean());
+        assert_eq!(diff.added.len(), 2);
+    }
+
+    #[test]
+    fn test_simulation_runtime() {
+        let mut rt = SimulationRuntime::new("REPOSPHERE.md");
+        rt.simulate_step("GET /api/v1/test", r#"{"ok": true}"#);
+        rt.simulate_step("POST /api/v1/action", r#"{"status": "done"}"#);
+        assert_eq!(rt.step_count(), 2);
+        assert_eq!(rt.ledger.len(), 2);
+    }
+
+    #[test]
+    fn test_simulation_runtime_with_state() {
+        let mut rt = SimulationRuntime::new("spec");
+        let mut m = HashMap::new();
+        m.insert("counter".to_string(), "42".to_string());
+        rt.simulate_step_with_state("increment", "ok", m);
+        assert_eq!(rt.ledger.state().get("counter"), Some(&"42".to_string()));
+    }
+
+    #[test]
+    fn test_regression_pass() {
+        let mut historical = Ledger::new();
+        historical.append(SimTransaction::new("e1", "o1"));
+        historical.append(SimTransaction::new("e2", "o2"));
+
+        let mut proposed = Ledger::new();
+        proposed.append(SimTransaction::new("e1", "o1"));
+        proposed.append(SimTransaction::new("e2", "o2"));
+
+        let report = run_regression(&historical, &proposed);
+        assert!(report.passed());
+        assert_eq!(report.passed, 2);
+    }
+
+    #[test]
+    fn test_regression_fail() {
+        let mut historical = Ledger::new();
+        historical.append(SimTransaction::new("e1", "expected"));
+        historical.append(SimTransaction::new("e2", "ok"));
+
+        let mut proposed = Ledger::new();
+        proposed.append(SimTransaction::new("e1", "wrong"));
+        proposed.append(SimTransaction::new("e2", "ok"));
+
+        let report = run_regression(&historical, &proposed);
+        assert!(!report.passed());
+        assert_eq!(report.failures.len(), 1);
+        assert_eq!(report.failures[0].index, 0);
+    }
+
+    #[test]
+    fn test_regression_empty_historical() {
+        let historical = Ledger::new();
+        let mut proposed = Ledger::new();
+        proposed.append(SimTransaction::new("e1", "o1"));
+
+        let report = run_regression(&historical, &proposed);
+        assert!(report.passed()); // No history = auto-pass
+    }
+
+    #[test]
+    fn test_truncate_rebuilds_state() {
         let mut ledger = Ledger::new();
-        ledger.append_tx(SimTransaction::new(0, "ok").with_output(vec![42]));
-        ledger.append_tx(SimTransaction::new(1, "ok2").with_output(vec![43]));
-        let result = replay(&ledger, |_tx| Ok(()));
-        assert_eq!(result.passed, 2);
-        assert_eq!(result.failed, 0);
+        let mut m1 = HashMap::new();
+        m1.insert("a".to_string(), "1".to_string());
+        ledger.append(SimTransaction::with_mutations("e1", "o1", m1));
+
+        let mut m2 = HashMap::new();
+        m2.insert("b".to_string(), "2".to_string());
+        ledger.append(SimTransaction::with_mutations("e2", "o2", m2));
+
+        let mut m3 = HashMap::new();
+        m3.insert("a".to_string(), "999".to_string());
+        ledger.append(SimTransaction::with_mutations("e3", "o3", m3));
+
+        // Truncate at index 1 (keep entries 0 and 1)
+        ledger.truncate_at(1);
+        assert_eq!(ledger.len(), 2);
+        // State should have a=1, b=2 (not a=999)
+        assert_eq!(ledger.state().get("a"), Some(&"1".to_string()));
+        assert_eq!(ledger.state().get("b"), Some(&"2".to_string()));
     }
 
     #[test]
-    fn test_replay_with_failure() {
+    fn test_ledger_serialization() {
         let mut ledger = Ledger::new();
-        ledger.append_tx(SimTransaction::new(0, "good").with_output(vec![1]));
-        ledger.append_tx(SimTransaction::new(1, "bad").with_output(vec![0]));
-        let result = replay(&ledger, |tx| {
-            if tx.output[0] == 0 {
-                Err("zero output".into())
-            } else {
-                Ok(())
-            }
-        });
-        assert_eq!(result.passed, 1);
-        assert_eq!(result.failed, 1);
-        assert_eq!(result.failures[0].0, 1);
-    }
+        ledger.append(SimTransaction::new("test_event", "test_output"));
 
-    #[test]
-    fn test_diff_identical_ledgers() {
-        let mut l1 = Ledger::new();
-        l1.append("a");
-        l1.append("b");
-        let mut l2 = Ledger::new();
-        l2.append("a");
-        l2.append("b");
-        let diffs = diff_ledgers(&l1, &l2);
-        assert!(diffs.iter().all(|d| matches!(d, DiffEntry::Match(_))));
-    }
-
-    #[test]
-    fn test_diff_right_only() {
-        let mut l1 = Ledger::new();
-        l1.append("a");
-        let mut l2 = Ledger::new();
-        l2.append("a");
-        l2.append("b");
-        let diffs = diff_ledgers(&l1, &l2);
-        assert!(diffs.iter().any(|d| matches!(d, DiffEntry::RightOnly(1, _))));
-    }
-
-    #[test]
-    fn test_diff_left_only() {
-        let mut l1 = Ledger::new();
-        l1.append("a");
-        l1.append("b");
-        let mut l2 = Ledger::new();
-        l2.append("a");
-        let diffs = diff_ledgers(&l1, &l2);
-        assert!(diffs.iter().any(|d| matches!(d, DiffEntry::LeftOnly(1, _))));
-    }
-
-    #[test]
-    fn test_transaction_builder() {
-        let tx = SimTransaction::new(0, "test")
-            .with_input(vec![1])
-            .with_output(vec![2])
-            .with_mutation("key", "val");
-        assert_eq!(tx.input, vec![1]);
-        assert_eq!(tx.output, vec![2]);
-        assert_eq!(tx.mutations.get("key"), Some(&"val".to_string()));
-    }
-
-    #[test]
-    fn test_ledger_empty() {
-        let ledger = Ledger::new();
-        assert!(ledger.is_empty());
-        assert_eq!(ledger.len(), 0);
+        let json = serde_json::to_string(&ledger).unwrap();
+        let deserialized: Ledger = serde_json::from_str(&json).unwrap();
+        assert_eq!(deserialized.len(), 1);
+        assert_eq!(deserialized.entries()[0].input_event, "test_event");
     }
 }

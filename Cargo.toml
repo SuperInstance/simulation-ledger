@@ -2,11 +2,13 @@
 name = "simulation-ledger"
 version = "0.1.0"
 edition = "2021"
-description = "Append-only behavioral simulation ledger with replay and differential comparison"
+description = "Behavioral simulation and ledger capture — simulation-driven synthesis for self-evolving repositories"
 license = "MIT"
-keywords = ["ledger", "simulation", "replay", "diff"]
-categories = ["data-structures", "simulation"]
+keywords = ["simulation", "ledger", "reposphere", "synthesis"]
+categories = ["development-tools", "data-structures"]
+repository = "https://github.com/SuperInstance/simulation-ledger"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+chrono = "0.4"
